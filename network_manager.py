@@ -48,6 +48,31 @@ ventana_fallback_ble_s = 180   # 3 minutos
 # ── Constantes MQTT ────────────────────────────────────────────────────────────
 MQTT_BROKER = "broker.hivemq.com"
 MQTT_PORT   = 1883
+HIVEMQ_IPS  = ["18.197.15.210", "3.68.171.238"]
+cached_mqtt_ip = None
+
+def resolver_broker_ipv4():
+    """Resuelve la IP IPv4 del broker o recurre a las IPs directas de HiveMQ para evitar timeouts de DNS."""
+    global cached_mqtt_ip
+    if cached_mqtt_ip:
+        return cached_mqtt_ip
+
+    # Intentar resolver por DNS asegurando IPv4 (para evitar IPv6 no ruteable en repetidores)
+    try:
+        ai = socket.getaddrinfo(MQTT_BROKER, MQTT_PORT)
+        for entry in ai:
+            if len(entry[-1]) == 2:
+                cached_mqtt_ip = entry[-1][0]
+                log_debug(f"[DNS] '{MQTT_BROKER}' resuelto a IPv4: {cached_mqtt_ip}")
+                return cached_mqtt_ip
+    except Exception as e:
+        log_debug(f"[DNS] DNS de Movistar demoro o fallo ({e})")
+
+    # Fallback inmediato a las IPs públicas oficiales de HiveMQ
+    import urandom
+    cached_mqtt_ip = HIVEMQ_IPS[urandom.getrandbits(1)]
+    log_debug(f"[DNS] Usando IP directa de respaldo de HiveMQ: {cached_mqtt_ip}")
+    return cached_mqtt_ip
 
 
 def get_state_name():
@@ -70,7 +95,7 @@ def mqtt_callback(topic, msg):
 
 
 async def conectar_mqtt_async():
-    global mqtt_client, mqtt_loop_task
+    global mqtt_client, mqtt_loop_task, cached_mqtt_ip
     if not wifi_conectado:
         return False
 
@@ -90,19 +115,20 @@ async def conectar_mqtt_async():
         import urandom
         client_id = f"riego_{riego_core.chip_id}_{urandom.getrandbits(16)}"
 
-        log_debug(f"[MQTT] Conectando a {MQTT_BROKER}:{MQTT_PORT}...")
+        target_server = resolver_broker_ipv4()
+        log_debug(f"[MQTT] Conectando a {target_server}:{MQTT_PORT}...")
         if wdt_ref: wdt_ref.feed()
 
-        _client = MQTTClient(client_id, MQTT_BROKER, port=MQTT_PORT, keepalive=60)
+        _client = MQTTClient(client_id, target_server, port=MQTT_PORT, keepalive=60)
         _client.set_callback(mqtt_callback)
         _client.connect(clean_session=True)
 
         if wdt_ref: wdt_ref.feed()
 
-        # Aplicar timeout nativo al socket MQTT (8.0s)
+        # Aplicar timeout nativo al socket MQTT (10.0s)
         if hasattr(_client, 'sock') and _client.sock:
             try:
-                _client.sock.settimeout(8.0)
+                _client.sock.settimeout(10.0)
             except:
                 pass
 
@@ -131,6 +157,13 @@ async def conectar_mqtt_async():
 
     except Exception as e:
         log_debug(f"[MQTT] Error al establecer conexión: {e}")
+        # Si falló la conexión con esta IP, rotar de IP para el siguiente intento
+        if cached_mqtt_ip == HIVEMQ_IPS[0]:
+            cached_mqtt_ip = HIVEMQ_IPS[1]
+        elif cached_mqtt_ip == HIVEMQ_IPS[1]:
+            cached_mqtt_ip = None
+        else:
+            cached_mqtt_ip = HIVEMQ_IPS[0]
         mqtt_client = None
         return False
 

@@ -25,7 +25,7 @@ class MQTTClient:
         self.lw_msg = None
         self.lw_qos = 0
         self.lw_retain = False
-        self.timeout = 8.0
+        self.timeout = 10.0
 
     def _readexactly(self, n):
         """Lee exactamente n bytes del socket, reintentando si TCP entrega el payload fragmentado."""
@@ -69,7 +69,14 @@ class MQTTClient:
     def connect(self, clean_session=True):
         self.sock = socket.socket()
         self.sock.settimeout(self.timeout)
-        addr = socket.getaddrinfo(self.server, self.port)[0][-1]
+        ai = socket.getaddrinfo(self.server, self.port)
+        addr = None
+        for entry in ai:
+            if len(entry[-1]) == 2:
+                addr = entry[-1]
+                break
+        if addr is None:
+            addr = ai[0][-1]
         self.sock.connect(addr)
         if self.ssl:
             import ussl
